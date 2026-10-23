@@ -1,0 +1,6 @@
+.env
+.venv/
+bot.db
+bot.log
+__pycache__/
+.vercel
