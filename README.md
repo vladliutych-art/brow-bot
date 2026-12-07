@@ -1,32 +1,117 @@
-# Бот записи Lii.vveta Brows (@LiivvetaBot)
+# Lii.vveta Brows — бот записи к мастеру по бровям
 
-## Мастер
-Мастер один раз отправляет боту фразу из файла `.env` в виде `/master КОД` (код там записан в `MASTER_CODE`).
-После этого в меню появится кнопка «👩‍🎨 Меню мастера», и туда начнут приходить заявки.
+> **English.** A Telegram bot that lets clients book an appointment with a brow artist. Clients pick a service, a free day and a time slot; the artist confirms or declines the request in the same chat and can close days or hours. The bot reminds clients a day and two hours before the visit. It runs as a Flask webhook on Vercel with PostgreSQL.
 
-## Запуск на Oracle Cloud Free (Ubuntu)
-1. Зарегистрироваться на cloud.oracle.com (Always Free), создать VM `VM.Standard.E2.1.Micro` или Ampere, образ Ubuntu.
-2. Скопировать папку на сервер (без `.venv` и `bot.db`):
-   `scp -r bot.py requirements.txt .env ubuntu@IP:~/brow-bot/`
-3. На сервере:
+Telegram-бот онлайн-записи для бьюти-мастера: [@LiivvetaBot](https://t.me/LiivvetaBot). Клиентка записывается сама в пару нажатий, мастер подтверждает заявки и управляет расписанием прямо в Telegram, без таблиц и переписки.
+
+## Возможности
+
+**Для клиентки**
+- Список услуг с ценой и длительностью.
+- Запись: услуга → свободный день → свободное время → имя, телефон (можно кнопкой «Отправить мой номер») → комментарий → подтверждение.
+- Бот показывает только реально свободное время: учитывает длительность услуги, перерыв 15 минут между клиентками, закрытые мастером часы и запрет записи меньше чем за час.
+- При повторной записи имя и телефон подставляются из прошлой.
+- «Мои записи»: перенос и отмена. Не позже чем за 12 часов до визита, дальше — только через мастера.
+- Напоминания за сутки и за 2 часа до подтверждённой записи.
+
+**Для мастера**
+- Вход по секретной фразе: `/master <MASTER_CODE>`. После этого появляется «Меню мастера» и начинают приходить заявки.
+- Новые заявки и переносы приходят с кнопками «Подтвердить» и «Отклонить», клиентка сразу получает ответ.
+- Записи на сегодня, завтра, неделю или любую дату; список заявок, которые ждут подтверждения.
+- Закрыть день или часы (например, `25.10 14:00-16:00`) и открыть их обратно. Бот предупреждает, если на закрытое время уже кто-то записан.
+
+## Как это выглядит
+
+```mermaid
+sequenceDiagram
+    actor C as Клиентка
+    participant B as Бот
+    actor M as Мастер
+    C->>B: 📝 Записаться
+    B-->>C: Услуги с ценами
+    C->>B: Услуга
+    B-->>C: Дни, где есть свободное время
+    C->>B: День
+    B-->>C: Свободное время
+    C->>B: Время, имя, телефон, комментарий
+    B-->>C: Проверьте запись: ✅ / ❌
+    C->>B: ✅ Записаться
+    B-->>C: Заявка отправлена мастеру
+    B->>M: 🆕 Новая заявка [Подтвердить] [Отклонить]
+    M->>B: Подтвердить
+    B-->>C: ✅ Ваша запись подтверждена!
+    Note over B,C: за сутки и за 2 часа
+    B-->>C: ⏰ Напоминание о записи
 ```
-sudo apt update && sudo apt install -y python3-venv
-cd ~/brow-bot && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-sudo tee /etc/systemd/system/browbot.service <<'EOF'
-[Unit]
-Description=Brow booking bot
-After=network-online.target
-[Service]
-WorkingDirectory=/home/ubuntu/brow-bot
-ExecStart=/home/ubuntu/brow-bot/.venv/bin/python bot.py
-Restart=always
-User=ubuntu
-[Install]
-WantedBy=multi-user.target
-EOF
-sudo systemctl enable --now browbot
-```
-Важно: бот должен работать только в одном месте. Перед запуском на сервере остановите его на компьютере.
 
-## Настройки
-Услуги, цены, часы и перерыв задаются в начале `bot.py` (`SERVICES`, `WORK_START`, `GAP` и т.д.).
+## Стек
+
+- Python 3.12+
+- Flask: принимает вебхук Telegram, Bot API вызывается напрямую через `requests`
+- PostgreSQL (psycopg 3), в том числе состояние диалога: serverless-функция ничего не помнит между запросами
+- Vercel (Python Runtime)
+- pytest
+
+## Как устроено
+
+| Адрес | Что делает |
+| --- | --- |
+| `POST /api/webhook` | Обновления от Telegram. Проверяется заголовок `X-Telegram-Bot-Api-Secret-Token`. |
+| `GET /api/cron?key=CRON_KEY` | Рассылает напоминания. Его нужно дёргать раз в 10–15 минут внешним планировщиком. |
+| `GET /api/setup?key=CRON_KEY` | Создаёт таблицы в базе. Нужен один раз после деплоя. |
+
+Услуги, цены, часы работы, перерыв и шаг сетки задаются константами в начале `api/index.py` (`SERVICES`, `WORK_START`, `WORK_END`, `GAP`, `STEP`).
+
+## Как запустить
+
+Нужны PostgreSQL и токен бота от [@BotFather](https://t.me/BotFather). Переменные окружения перечислены в [`.env.example`](.env.example):
+
+| Переменная | Зачем |
+| --- | --- |
+| `BOT_TOKEN` | токен бота |
+| `MASTER_CODE` | секретная фраза для входа мастера |
+| `WEBHOOK_SECRET` | секрет вебхука, Telegram присылает его в заголовке |
+| `CRON_KEY` | ключ для `/api/cron` и `/api/setup` |
+| `DATABASE_URL` | строка подключения к PostgreSQL |
+
+**Деплой на Vercel**
+
+1. Импортировать репозиторий в Vercel и задать переменные окружения в настройках проекта.
+2. Создать таблицы: открыть `https://<проект>.vercel.app/api/setup?key=<CRON_KEY>`.
+3. Подключить вебхук:
+   ```
+   https://api.telegram.org/bot<BOT_TOKEN>/setWebhook?url=https://<проект>.vercel.app/api/webhook&secret_token=<WEBHOOK_SECRET>
+   ```
+4. Настроить внешний планировщик (например, cron-job.org) на `https://<проект>.vercel.app/api/cron?key=<CRON_KEY>` раз в 10–15 минут.
+5. Отправить боту `/master <MASTER_CODE>` с аккаунта мастера.
+
+**Локально**
+
+```powershell
+py -3.14 -m venv .venv
+.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+# задать переменные из .env.example в окружении
+python -m flask --app api/index.py run
+```
+
+Чтобы Telegram достучался до локального сервера, нужен публичный адрес (например, через ngrok) и `setWebhook` на него, как в шаге 3.
+
+## Тесты
+
+```powershell
+python -m pip install -r requirements-dev.txt
+python -m pytest
+```
+
+Тесты не требуют базы и токена: запросы к PostgreSQL и Telegram подменяются. Проверяются расчёт свободного времени (перерывы, закрытые часы, запрет записи меньше чем за час), разбор дат, тексты записей и напоминаний, защита вебхука и служебных адресов.
+
+## Структура проекта
+
+```
+api/index.py       весь бот: логика записи, меню мастера, напоминания, HTTP-обработчики
+tests/             тесты pytest
+vercel.json        все запросы направляются в api/index.py
+requirements.txt   зависимости
+.env.example       список переменных окружения
+```
