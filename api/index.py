@@ -1,4 +1,5 @@
 """Бот записи к мастеру по бровям (Lii.vveta Brows) — версия для Vercel (webhook + Postgres)."""
+import hmac
 import html
 import json
 import logging
@@ -34,7 +35,8 @@ SERVICES = {
     "hair": ("Удаление нежелательных волосков (над губой / межбровка / подбородок)", 5, 5),
 }
 WEEKDAYS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
-STATUS_RU = {"pending": "⏳ ждёт подтверждения", "confirmed": "✅ подтверждена"}
+STATUS_RU = {"pending": "⏳ ждёт подтверждения", "confirmed": "✅ подтверждена",
+             "rejected": "❌ отклонена", "cancelled": "❌ отменена"}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS bookings(
@@ -124,6 +126,10 @@ def now() -> datetime:
 
 def iso(dt: datetime) -> str:
     return dt.isoformat(timespec="seconds")
+
+
+def same_secret(given, expected) -> bool:
+    return hmac.compare_digest((given or "").encode(), expected.encode())
 
 
 def get_master():
@@ -374,7 +380,9 @@ def own_changeable(uid, bid):
 
 def on_callback(c):
     uid = c["from"]["id"]
-    msg = c["message"]
+    msg = c.get("message")
+    if not msg:  # сообщение слишком старое, Telegram его не прислал
+        return tg("answerCallbackQuery", callback_query_id=c["id"])
     d = c.get("data", "")
     alert = None
     try:
@@ -514,10 +522,25 @@ def handle_callback(uid, msg, d):
 
 
 # ---------- напоминания ----------
+def when_word(st: datetime, t: datetime) -> str:
+    if st.date() == t.date():
+        return "сегодня"
+    if st.date() == t.date() + timedelta(days=1):
+        return "завтра"
+    return ""
+
+
+def reminder_text(b, t: datetime) -> str:
+    st = datetime.fromisoformat(b["start"])
+    word = when_word(st, t)
+    return (f"⏰ Напоминаю: вы записаны{' ' + word if word else ''} — {fmt_dt(st)}.\n"
+            f"{svc_name(b['service'])}\nЖдём вас 💕")
+
+
 def run_reminders():
     t = now()
     sent = 0
-    for col, delta, text in (("rem24", timedelta(hours=24), "завтра"), ("rem2", timedelta(hours=2), "через 2 часа")):
+    for col, delta in (("rem24", timedelta(hours=24)), ("rem2", timedelta(hours=2))):
         rows = q(f"SELECT * FROM bookings WHERE status='confirmed' AND {col}=0 AND start>%s AND start<=%s",
                  (iso(t), iso(t + delta)))
         for b in rows:
@@ -525,7 +548,7 @@ def run_reminders():
             st = datetime.fromisoformat(b["start"])
             if col == "rem24" and st - t < timedelta(hours=3):
                 continue  # запись совсем скоро — хватит напоминания за 2 часа
-            send(b["user_id"], f"⏰ Напоминаю: вы записаны {text} — {fmt_dt(st)}.\n{svc_name(b['service'])}\nЖдём вас 💕")
+            send(b["user_id"], reminder_text(b, t))
             sent += 1
     return sent
 
@@ -533,9 +556,9 @@ def run_reminders():
 # ---------- HTTP ----------
 @app.post("/api/webhook")
 def webhook():
-    if request.headers.get("X-Telegram-Bot-Api-Secret-Token") != WEBHOOK_SECRET:
+    if not same_secret(request.headers.get("X-Telegram-Bot-Api-Secret-Token"), WEBHOOK_SECRET):
         return "forbidden", 403
-    upd = request.get_json(force=True)
+    upd = request.get_json(force=True, silent=True) or {}
     try:
         if "message" in upd:
             on_message(upd["message"])
@@ -548,14 +571,14 @@ def webhook():
 
 @app.get("/api/cron")
 def cron():
-    if request.args.get("key") != CRON_KEY:
+    if not same_secret(request.args.get("key"), CRON_KEY):
         return "forbidden", 403
     return {"sent": run_reminders()}
 
 
 @app.get("/api/setup")
 def setup():
-    if request.args.get("key") != CRON_KEY:
+    if not same_secret(request.args.get("key"), CRON_KEY):
         return "forbidden", 403
     conn().execute(SCHEMA)
     return "schema ok"
